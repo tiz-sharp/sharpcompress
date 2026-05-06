@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using SharpCompress.Common.Tar.Headers;
@@ -37,11 +38,29 @@ internal static partial class TarHeaderFactory
                         break;
                     case StreamingMode.Streaming:
                         {
-                            header.PackedStream = new TarReadOnlySubStream(
-                                stream,
-                                header.Size,
-                                false
-                            );
+                            // Read entry data eagerly so the underlying stream advances
+                            // to the next TAR header position. The buffered data is stored
+                            // in a MemoryStream-backed TarReadOnlySubStream for lazy access.
+                            var buffer = new byte[header.Size];
+                            var totalRead = 0;
+                            while (totalRead < header.Size)
+                            {
+                                var read = stream.Read(buffer, totalRead, (int)Math.Min(header.Size - totalRead, int.MaxValue));
+                                if (read == 0)
+                                {
+                                    break;
+                                }
+                                totalRead += read;
+                            }
+                            var bufferedStream = new MemoryStream(buffer, 0, totalRead);
+                            header.PackedStream = new TarReadOnlySubStream(bufferedStream, totalRead, false);
+                            // Skip padding to 512-byte boundary
+                            var padding = (512 - (totalRead % 512)) % 512;
+                            if (padding > 0)
+                            {
+                                var padBuf = new byte[padding];
+                                stream.Read(padBuf, 0, padding);
+                            }
                         }
                         break;
                     default:

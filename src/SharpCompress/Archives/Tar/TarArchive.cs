@@ -112,16 +112,15 @@ public partial class TarArchive
     protected override IEnumerable<TarArchiveEntry> LoadEntries(IEnumerable<TarVolume> volumes)
     {
         var stream = GetStream(volumes.Single().Stream);
-        if (stream.CanSeek)
+        var isSeekable = _compressionType == CompressionType.None;
+        if (isSeekable && stream.CanSeek)
         {
             stream.Position = 0;
         }
         TarHeader? previousHeader = null;
         foreach (
             var header in TarHeaderFactory.ReadHeader(
-                _compressionType == CompressionType.None
-                    ? StreamingMode.Seekable
-                    : StreamingMode.Streaming,
+                isSeekable ? StreamingMode.Seekable : StreamingMode.Streaming,
                 stream,
                 ReaderOptions.ArchiveEncoding
             )
@@ -141,25 +140,34 @@ public partial class TarArchive
                             this,
                             new TarFilePart(
                                 previousHeader,
-                                _compressionType == CompressionType.None ? stream : null
+                                isSeekable ? stream : null
                             ),
                             CompressionType.None,
                             ReaderOptions
                         );
 
-                        var oldStreamPos = stream.Position;
-
-                        using (var entryStream = entry.OpenEntryStream())
+                        if (isSeekable)
                         {
+                            var oldStreamPos = stream.Position;
+                            using (var entryStream = entry.OpenEntryStream())
+                            {
+                                using var memoryStream = new PooledMemoryStream();
+                                entryStream.CopyTo(memoryStream, Constants.BufferSize);
+                                memoryStream.Position = 0;
+                                var bytes = memoryStream.ToArray();
+                                header.Name = ReaderOptions.ArchiveEncoding.Decode(bytes).TrimNulls();
+                            }
+                            stream.Position = oldStreamPos;
+                        }
+                        else
+                        {
+                            using var entryStream = entry.OpenEntryStream();
                             using var memoryStream = new PooledMemoryStream();
                             entryStream.CopyTo(memoryStream, Constants.BufferSize);
                             memoryStream.Position = 0;
                             var bytes = memoryStream.ToArray();
-
                             header.Name = ReaderOptions.ArchiveEncoding.Decode(bytes).TrimNulls();
                         }
-
-                        stream.Position = oldStreamPos;
 
                         previousHeader = null;
                     }
@@ -167,7 +175,7 @@ public partial class TarArchive
                         this,
                         new TarFilePart(
                             header,
-                            _compressionType == CompressionType.None ? stream : null
+                            isSeekable ? stream : null
                         ),
                         CompressionType.None,
                         ReaderOptions
